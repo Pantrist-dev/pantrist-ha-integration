@@ -220,10 +220,11 @@ npm run release:first
 git push --follow-tags origin main
 ```
 
-### Optional: create a GitHub Release page from the tag
+### Create the GitHub release
 
-Tags are enough for HACS, but the GitHub Releases UI gives you nicer release
-notes. After pushing the tag:
+HACS only offers versions that have a GitHub **release**; a tag alone does not
+reach anybody. Wait until the HACS and Hassfest actions of the pushed commit are
+green (the HACS default list asks for a release made after they passed), then:
 
 ```bash
 gh release create v$(node -p "require('./package.json').version") \
