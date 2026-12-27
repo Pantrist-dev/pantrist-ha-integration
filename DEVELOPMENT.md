@@ -205,11 +205,9 @@ git pull
 npm run release:dry
 
 # Cut the release: bumps version in package.json + custom_components/pantrist/manifest.json,
-# regenerates CHANGELOG.md from Conventional Commits, creates an annotated tag.
+# regenerates CHANGELOG.md from Conventional Commits, creates an annotated tag,
+# pushes both and creates the GitHub release HACS offers to users.
 npm run release
-
-# Push commits + tag together. HACS sees the new tag and offers the update to users.
-git push --follow-tags origin main
 ```
 
 For the very first release (no previous tag), pass `--first-release` so the
@@ -220,17 +218,12 @@ npm run release:first
 git push --follow-tags origin main
 ```
 
-### Create the GitHub release
+### The GitHub release
 
 HACS only offers versions that have a GitHub **release**; a tag alone does not
-reach anybody. Wait until the HACS and Hassfest actions of the pushed commit are
-green (the HACS default list asks for a release made after they passed), then:
-
-```bash
-gh release create v$(node -p "require('./package.json').version") \
-  --title "v$(node -p "require('./package.json').version")" \
-  --notes-from-tag
-```
+reach anybody. `npm run release` takes care of it: its `postrelease` step pushes
+commit and tag and creates the release from the changelog (needs a signed-in
+`gh`). If only that last step failed, run `npm run release:gh`.
 
 ### Conventional Commits cheat sheet
 
