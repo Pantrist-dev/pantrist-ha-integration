@@ -4,6 +4,18 @@ All notable changes to the Pantrist HA Integration are recorded here.
 Generated from Conventional Commits by [standard-version](https://github.com/conventional-changelog/standard-version).
 
 
+## [0.1.10](https://github.com/Pantrist-dev/pantrist-ha-integration/compare/v0.1.9...v0.1.10) (2026-12-28)
+
+### Bug Fixes
+
+* **categories:** clearer German and Polish names for pasta and grains ([d57460f](https://github.com/Pantrist-dev/pantrist-ha-integration/commit/d57460fbca3243676a86241c742b2eea8075c86b))
+* **categories:** tell pasta and cereals apart by name ([355379e](https://github.com/Pantrist-dev/pantrist-ha-integration/commit/355379eb4100a993e482f97be3a6a3cf1784161f))
+
+### Documentation
+
+* HACS needs a GitHub release, not only a tag ([638d08c](https://github.com/Pantrist-dev/pantrist-ha-integration/commit/638d08cdc83b448de635b017a92a91a2ee94d9d4))
+* npm run release creates the GitHub release itself ([c4da443](https://github.com/Pantrist-dev/pantrist-ha-integration/commit/c4da4438426143b7048db0277b38ce714763146b))
+
 ## [0.1.9](https://github.com/Pantrist-dev/pantrist-ha-integration/compare/v0.1.8...v0.1.9) (2026-11-03)
 
 ### Features

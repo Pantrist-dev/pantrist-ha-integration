@@ -19,5 +19,5 @@
   "requirements": [
     "python-socketio[asyncio_client]==5.19.1"
   ],
-  "version": "0.1.9"
+  "version": "0.1.10"
 }
