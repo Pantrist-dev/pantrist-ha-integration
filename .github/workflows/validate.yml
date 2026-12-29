@@ -48,10 +48,15 @@ jobs:
 
       - name: Install dependencies
         run: |
+          # The test plugin pins the Home Assistant version, but not what Home
+          # Assistant's own components need (habluetooth and the like). Install
+          # once to get Home Assistant, then again under its constraints, the
+          # versions it was released with.
           pip install -r requirements-dev.txt
+          constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
           # What Home Assistant installs for the integration at runtime.
           jq -r '.requirements[]' custom_components/pantrist/manifest.json > /tmp/requirements-manifest.txt
-          pip install -r /tmp/requirements-manifest.txt
+          pip install -r requirements-dev.txt -r /tmp/requirements-manifest.txt -c "$constraints"
 
       - name: Run tests
         run: pytest
