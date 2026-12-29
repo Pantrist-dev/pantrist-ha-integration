@@ -4,6 +4,17 @@ All notable changes to the Pantrist HA Integration are recorded here.
 Generated from Conventional Commits by [standard-version](https://github.com/conventional-changelog/standard-version).
 
 
+## [0.1.11](https://github.com/Pantrist-dev/pantrist-ha-integration/compare/v0.1.10...v0.1.11) (2026-12-29)
+
+### Bug Fixes
+
+* address the HACS review ([e9dff0b](https://github.com/Pantrist-dev/pantrist-ha-integration/commit/e9dff0bdd6b86d18042a3dae23dac9c1373b02ff))
+* ask to sign in again when a write is refused with a 401 ([3e14be7](https://github.com/Pantrist-dev/pantrist-ha-integration/commit/3e14be71f1bc80350bc2e0fe32d0ae8fcfbee355))
+
+### Refactoring
+
+* one list per entry in the code too, and run the tests in CI ([626b9f0](https://github.com/Pantrist-dev/pantrist-ha-integration/commit/626b9f05d84b459e2c16cce2b2cdc190e697e6a6))
+
 ## [0.1.10](https://github.com/Pantrist-dev/pantrist-ha-integration/compare/v0.1.9...v0.1.10) (2026-12-28)
 
 ### Bug Fixes
