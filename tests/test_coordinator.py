@@ -411,8 +411,12 @@ async def test_sio_event_callbacks_invoked(hass: HomeAssistant) -> None:
     with patch(
         "custom_components.pantrist.coordinator.socketio.AsyncClient",
         return_value=fake_sio,
-    ):
+    ) as client_cls:
         await coord._sio_connect_and_wait()
+
+    # Engine.IO logs every outgoing packet with its data, and the first one
+    # carries the access token: it must never get a logger.
+    assert not client_cls.call_args.kwargs.get("engineio_logger")
 
     # Trigger the two @sio.event handlers: connect (calls emit) + disconnect.
     connect_cb, disconnect_cb = captured["events"]
@@ -430,6 +434,8 @@ async def test_sio_event_callbacks_invoked(hass: HomeAssistant) -> None:
     refresh_mock.assert_awaited_once()
     await data_updated_cb({"listId": "different", "collection": "x"})
     assert refresh_mock.await_count == 1
+    # The real refresh requested by the connect handler is debounced.
+    await coord.async_shutdown()
 
 
 async def test_sio_list_lifecycle_callbacks_fire_dispatcher_signals(

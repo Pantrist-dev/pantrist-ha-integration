@@ -13,10 +13,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.pantrist.api import PantristApiError, PantristAuthError
 from custom_components.pantrist.const import DOMAIN
 from custom_components.pantrist.coordinator import PantristCoordinator, PantristData
-from custom_components.pantrist.list_manager import (
-    signal_new_list,
-    signal_pantry_items_changed,
-)
+from custom_components.pantrist.list_manager import signal_new_list
 from custom_components.pantrist.number import PantristPantryAmountNumber
 
 from .conftest import LIST_ID, LIST_NAME
@@ -86,6 +83,8 @@ async def test_set_value_sends_delta(hass: HomeAssistant) -> None:
     coord.api.change_pantry_item_amount.assert_awaited_once_with(
         LIST_ID, item_id=ITEM_UUID, change=2.0, unit_id="kg"
     )
+    # The refresh requested after the write is debounced.
+    await coord.async_shutdown()
 
 
 async def test_set_value_noop_when_unchanged(hass: HomeAssistant) -> None:
@@ -156,16 +155,10 @@ async def test_platform_drops_entity_when_item_removed(
     config_entry: MockConfigEntry,
     mock_api: MagicMock,
 ) -> None:
-    """When pantry contents shift, vanished items get dropped from the registry."""
-    from homeassistant.helpers.dispatcher import async_dispatcher_send
-
+    """A refresh without the item drops its entity, in that same refresh."""
+    rice = {"uuid": ITEM_UUID, "name": "Rice", "amount": 5, "unitId": "kg"}
     mock_api.get_pantry_list = AsyncMock(
-        return_value={
-            "listId": LIST_ID,
-            "items": [
-                {"uuid": ITEM_UUID, "name": "Rice", "amount": 5, "unitId": "kg"},
-            ],
-        }
+        return_value={"listId": LIST_ID, "items": [rice]}
     )
     config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
@@ -175,15 +168,71 @@ async def test_platform_drops_entity_when_item_removed(
     expected_uid = f"{LIST_ID}_pantry_amount_{ITEM_UUID}"
     assert registry.async_get_entity_id("number", DOMAIN, expected_uid) is not None
 
-    # Mutate the coordinator data to drop the item, then signal.
     coord = config_entry.runtime_data[LIST_ID]
-    coord.data = PantristData(pantry={"items": []})
-    async_dispatcher_send(
-        hass, signal_pantry_items_changed(config_entry.entry_id), LIST_ID
-    )
+    mock_api.get_pantry_list.return_value = {"listId": LIST_ID, "items": []}
+    await coord.async_refresh()
     await hass.async_block_till_done()
 
     assert registry.async_get_entity_id("number", DOMAIN, expected_uid) is None
+
+
+@pytest.mark.usefixtures("mock_oauth_session", "mock_socketio")
+async def test_platform_adds_entity_in_the_refresh_that_brings_the_item(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_api: MagicMock,
+) -> None:
+    """Not one refresh late: the reconcile reads the data just stored."""
+    mock_api.get_pantry_list = AsyncMock(
+        return_value={"listId": LIST_ID, "items": []}
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    expected_uid = f"{LIST_ID}_pantry_amount_{ITEM_UUID}"
+    assert registry.async_get_entity_id("number", DOMAIN, expected_uid) is None
+
+    coord = config_entry.runtime_data[LIST_ID]
+    mock_api.get_pantry_list.return_value = {
+        "listId": LIST_ID,
+        "items": [{"uuid": ITEM_UUID, "name": "Rice", "amount": 5, "unitId": "kg"}],
+    }
+    await coord.async_refresh()
+    await hass.async_block_till_done()
+
+    assert registry.async_get_entity_id("number", DOMAIN, expected_uid) is not None
+
+
+@pytest.mark.usefixtures("mock_oauth_session", "mock_socketio")
+async def test_platform_keeps_entities_when_a_refresh_fails(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_api: MagicMock,
+) -> None:
+    """An outage is no evidence that the pantry is empty."""
+    mock_api.get_pantry_list = AsyncMock(
+        return_value={
+            "listId": LIST_ID,
+            "items": [
+                {"uuid": ITEM_UUID, "name": "Rice", "amount": 5, "unitId": "kg"}
+            ],
+        }
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coord = config_entry.runtime_data[LIST_ID]
+    mock_api.get_pantry_list.side_effect = PantristApiError("503")
+    await coord.async_refresh()
+    await hass.async_block_till_done()
+
+    assert coord.last_update_success is False
+    registry = er.async_get(hass)
+    expected_uid = f"{LIST_ID}_pantry_amount_{ITEM_UUID}"
+    assert registry.async_get_entity_id("number", DOMAIN, expected_uid) is not None
 
 
 @pytest.mark.usefixtures("mock_oauth_session", "mock_socketio")

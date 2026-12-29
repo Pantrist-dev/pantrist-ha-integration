@@ -5,8 +5,9 @@ list, pantry, expiring-soon, and shopping-cart sensors, a native HA **To-Do list
 (works with the Lovelace todo card, the Mobile App To-Do tab, and HA Assist voice
 commands), plus services for adding, checking, and removing items from automations.
 
-The integration creates **one HA device per Pantrist list** in the account, so multi-list
-households get separate sensors / todo entities for each list out of a single OAuth flow.
+Each sign-in connects **one Pantrist list**, the one you pick while authorizing, as one HA
+device. For a second list, add the integration again and pick that list: every list gets
+its own device with its own sensors / todo entities.
 
 > This is a **Custom Integration** (Python, in-process). An earlier Docker Add-on has
 > been retired.
@@ -39,9 +40,9 @@ Restart Home Assistant, then continue from step 5 above.
 
 ## What you get
 
-> Entity IDs below assume a single list named "Home". With multiple lists, HA prefixes
-> every entity with the list name (e.g. `sensor.kitchen_shopping_list`,
-> `sensor.weekend_pantry`, …). Every entity sits under its own HA device per list.
+> Entity IDs below assume a list named "Home". HA prefixes every entity with the name of
+> its list (e.g. `sensor.kitchen_shopping_list`, `sensor.weekend_pantry`, …), and every
+> connected list is its own HA device.
 
 ## Use cases
 
@@ -65,8 +66,6 @@ account:
 - **"Adjust pantry stock from the dashboard"** — every pantry item is exposed as a
   Number entity (`number.<list>_<item>_amount`); editing the value from a Lovelace
   card sends the delta to Pantrist via `change_pantry_item_amount`.
-- **"Show the latest item picture on a wall display"** — bind
-  `image.<list>_latest_shopping_item` to a picture-entity card.
 - **"NFC-scan the empty jar to restock it"** — stick an NFC tag on items you
   re-buy often. Scan with the HA Companion app (or an ESPHome PN532): the
   bundled `nfc_consume_pantry_item` blueprint decrements the pantry amount via
@@ -75,14 +74,13 @@ account:
 
 ## Data update mechanism
 
-Everything except brand-new list discovery is push-driven. Item add / check / delete
+Everything is push-driven. Item add / check / delete
 inside a list, list rename, and list deletion all arrive via Socket.IO
 (`/lists` namespace) within ~1 s. The integration runs *without* a per-list REST
 poll — when the socket reconnects after a disconnect window it triggers a one-shot
 `async_request_refresh()` to catch up on anything missed. The single remaining
-periodic check is `GET /list` every 15 min to discover lists that have been newly
-created or shared into the account, because the Pantrist backend has no
-account-scoped socket event for list creation.
+periodic check is `GET /list` once an hour, which notices that the connected list
+was deleted while the socket was down.
 
 If the Socket.IO connection has been down for more than ~5 minutes, the integration
 registers a Home Assistant **Repair** issue (Settings → System → Repairs) so users
@@ -94,10 +92,9 @@ automatically when the connection is restored.
 - **Account scope is fixed at OAuth time.** Switching to a different Pantrist account
   requires deleting the entry and re-adding it. The "Reconfigure" button only
   refreshes tokens for the *same* account.
-- **List creation lag.** New lists created in the Pantrist app take up to 15 minutes
-  to appear as HA devices. Item changes, rename, and deletion of existing lists are
-  real-time. (Closing this gap requires a Pantrist API change — there's no
-  account-level socket event today.)
+- **One list per entry.** A sign-in connects the list picked on the consent page.
+  Lists created in the Pantrist app later are not added on their own: add the
+  integration again and pick the new list.
 - **Pantry-item write entities are item-scoped.** The Number entities are keyed by
   Pantrist item UUID, so they survive renames but disappear if the underlying item is
   deleted in the Pantrist app. Automations that target them should guard against
@@ -277,8 +274,8 @@ language model.
 | `pantrist.search_pantry_items` | `query`, `list_id`* | Returns matching pantry items + their UUIDs, categories, minimums and batches (response action) |
 | `pantrist.update_pantry_item` | `name` **or** `item_id`, `amount`, `content_volume`, `unit_id`, `new_name`, `brand`, `notes`, `best_before`, `min_amount`, `min_amount_mode`, `manage_min_amount`, `list_id`* | Change a pantry item; fields left out stay as they are, `null` clears brand, notes or best-before date |
 
-`*` `list_id` is optional — omit it on single-list accounts. With multiple lists,
-pass the list UUID (visible in **Settings → Devices & Services → Pantrist → device
+`*` `list_id` is optional — omit it when one list is connected. With several lists
+connected, pass the list UUID (visible in **Settings → Devices & Services → Pantrist → device
 identifier**) to target a specific list.
 
 For `change_pantry_item_amount` you can identify the item by `name` (e.g. `Milk`) —
@@ -408,11 +405,13 @@ automation:
                 name: "{{ repeat.item.name }}"
 ```
 
-## Multiple lists, added live
+## Several lists
 
-Every list visible to your Pantrist account becomes its own HA device with its own
-set of sensors / binary sensors / calendar / todo entity. List lifecycle is
-mostly real-time, with a low-frequency poll covering the one gap:
+One entry of the integration is one Pantrist list: the one picked on the consent page.
+To connect another list of the same account, run **+ Add Integration → Pantrist** again
+and pick it. Connecting the same list twice aborts with *already configured*.
+
+What happens to a connected list arrives in real time:
 
 | Event | Latency | Mechanism |
 |---|---|---|
@@ -420,12 +419,9 @@ mostly real-time, with a low-frequency poll covering the one gap:
 | List renamed | ~1 s | Socket.IO `list:updated` (push) — device name updates live |
 | List deleted | ~1 s | Socket.IO `list:deleted` (push) — device + entities removed |
 | Socket reconnect after disconnect | ~1 s | Coordinator triggers a one-shot refresh on `connect` to catch up |
-| New list created in Pantrist | ≤15 min | `GET /list` reconcile (the only remaining poll) |
 
-The new-list reconcile is needed because the Pantrist backend's socket events
-are all room-scoped per list — there's no account-level event you can
-subscribe to without already knowing the list id. Once a list is known,
-every change to it arrives over the socket.
+A list created in the Pantrist app later does not appear on its own; add the integration
+once more for it.
 
 ## Reconfiguration
 
@@ -445,8 +441,8 @@ entity IDs — only the tokens are refreshed.
 ## Remove the integration
 
 1. **Settings → Devices & Services → Pantrist → ⋮ → Delete**. This removes the
-   config entry plus every sensor / todo entity it created, and revokes the
-   stored OAuth tokens.
+   config entry, every sensor / todo entity it created and the OAuth tokens stored in
+   Home Assistant. It does not revoke them at Pantrist.
 2. *(Optional — only if you no longer want Pantrist as an option in the
    "Add Integration" picker)* **HACS → Integrations → Pantrist → ⋮ → Remove**,
    then restart Home Assistant.

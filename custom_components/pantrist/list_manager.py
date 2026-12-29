@@ -5,12 +5,12 @@ One ``PantristListManager`` per config entry. Stored on
 (``manager[list_id]``, ``manager.values()`` …) so platforms iterate it
 the same way they iterated the old dict.
 
-On top of that the manager schedules a periodic API check that:
-
-* spawns a fresh ``PantristCoordinator`` + signals platforms whenever a
-  new list appears in the Pantrist account (Gold: dynamic-devices), and
-* stops the coordinator and removes the HA device whenever a list
-  disappears (Gold: stale-devices).
+An entry is pinned to the list picked at sign-in (``CONF_LIST_ID``), so the
+mapping holds one coordinator in practice. On top of that the manager
+schedules a periodic API check that stops the coordinator and removes the HA
+device when the list disappears (Gold: stale-devices). The code that adds
+further lists only runs for an entry without a list id, which the config
+flow does not create.
 """
 
 from __future__ import annotations
@@ -64,18 +64,6 @@ def signal_list_renamed(entry_id: str) -> str:
     return f"pantrist_list_renamed_{entry_id}"
 
 
-@callback
-def signal_pantry_items_changed(entry_id: str) -> str:
-    """Dispatcher signal fired when a list's pantry inventory shifts.
-
-    Lets the ``number`` platform reconcile per-item entities against the
-    current pantry contents.
-
-    Payload: ``list_id``.
-    """
-    return f"pantrist_pantry_items_changed_{entry_id}"
-
-
 class PantristListManager:
     """Per-entry owner of the live coordinator set + reconcile loop."""
 
@@ -88,10 +76,12 @@ class PantristListManager:
         self._coordinators: dict[str, PantristCoordinator] = {}
         self._unsub_interval: Any | None = None
         self._unsub_signals: list[Any] = []
-        # Old entries pin themselves to a single list — preserve that
-        # behaviour so a legacy single-list user doesn't suddenly see every
-        # list in their account materialise.
-        self._legacy_list_id: str | None = (
+        # An entry is one list: the one picked on the consent page, which the
+        # config flow stores as ``CONF_LIST_ID`` (the token carries it too).
+        # The other lists of the account are not this entry's business; a
+        # second list is a second entry. Only an entry without a list id,
+        # which the config flow never creates, follows every list.
+        self._pinned_list_id: str | None = (
             entry.data.get(CONF_LIST_ID)
             or (entry.data.get("token") or {}).get("list_id")
         )
@@ -226,11 +216,11 @@ class PantristListManager:
         self, lists: list[dict[str, Any]], fire_signals: bool
     ) -> None:
         """Materialise ``lists`` against the current coordinator set."""
-        if self._legacy_list_id:
+        if self._pinned_list_id:
             lists = [
                 li
                 for li in lists
-                if (li.get("id") or li.get("uuid")) == self._legacy_list_id
+                if (li.get("id") or li.get("uuid")) == self._pinned_list_id
             ]
 
         seen_ids: set[str] = set()
@@ -285,10 +275,27 @@ class PantristListManager:
                     list_id,
                 )
 
+    def _device(
+        self, registry: dr.DeviceRegistry, list_id: str
+    ) -> dr.DeviceEntry | None:
+        """This entry's device for a list.
+
+        ``async_get_device`` is deprecated and stops working in Home
+        Assistant 2027.8; its replacement does not exist in the oldest
+        version this integration supports, so use whichever is there.
+        """
+        by_identifier = getattr(registry, "async_get_device_by_identifier", None)
+        if by_identifier is not None:
+            device: dr.DeviceEntry | None = by_identifier(
+                (DOMAIN, list_id), self._entry.entry_id
+            )
+            return device
+        return registry.async_get_device(identifiers={(DOMAIN, list_id)})
+
     def _remove_device(self, list_id: str) -> None:
         """Drop the HA device for a vanished list — cascades to entities."""
         registry = dr.async_get(self._hass)
-        device = registry.async_get_device(identifiers={(DOMAIN, list_id)})
+        device = self._device(registry, list_id)
         if device is not None:
             registry.async_remove_device(device.id)
 
@@ -314,9 +321,9 @@ class PantristListManager:
         list_id = list_obj.get("id") or list_obj.get("uuid")
         if not list_id:
             return
-        if self._legacy_list_id and list_id != self._legacy_list_id:
-            # A legacy single-list entry must never silently pick up a
-            # second list the user didn't opt into.
+        if self._pinned_list_id and list_id != self._pinned_list_id:
+            # An entry must never silently pick up a second list the user
+            # did not pick for it.
             return
         if list_id in self._coordinators:
             return
@@ -363,6 +370,6 @@ class PantristListManager:
         # Push the rename into the device registry so the HA UI updates
         # without waiting for the entity platform to re-register.
         registry = dr.async_get(self._hass)
-        device = registry.async_get_device(identifiers={(DOMAIN, list_id)})
+        device = self._device(registry, list_id)
         if device is not None:
             registry.async_update_device(device.id, name=new_name)

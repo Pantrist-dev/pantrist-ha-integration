@@ -221,13 +221,21 @@ async def test_get_shopping_list(api: PantristApi) -> None:
     assert result == {"listId": LIST_ID, "items": [{"uuid": "i1", "name": "Milk"}]}
 
 
-async def test_get_shopping_list_empty(api: PantristApi) -> None:
+async def test_get_shopping_list_without_an_answer_is_an_error(api: PantristApi) -> None:
+    """``None`` is no empty list: an empty one would empty the entities."""
     with patch(
         "custom_components.pantrist.api._shopping_get_items.asyncio",
         new=AsyncMock(return_value=None),
+    ), pytest.raises(PantristApiError):
+        await api.get_shopping_list(LIST_ID)
+
+
+async def test_get_shopping_list_empty(api: PantristApi) -> None:
+    with patch(
+        "custom_components.pantrist.api._shopping_get_items.asyncio",
+        new=AsyncMock(return_value=[]),
     ):
-        result = await api.get_shopping_list(LIST_ID)
-    assert result == {"listId": LIST_ID, "items": []}
+        assert await api.get_shopping_list(LIST_ID) == {"listId": LIST_ID, "items": []}
 
 
 async def test_add_to_shopping_list_by_name(api: PantristApi) -> None:
@@ -337,10 +345,19 @@ async def test_get_emergency_supply_raises_without_an_answer(
         await api.get_emergency_supply(LIST_ID)
 
 
-async def test_get_pantry_list_empty(api: PantristApi) -> None:
+async def test_get_pantry_list_without_an_answer_is_an_error(api: PantristApi) -> None:
+    """``None`` is no empty list: an empty one would empty the entities."""
     with patch(
         "custom_components.pantrist.api._pantry_get_items.asyncio",
         new=AsyncMock(return_value=None),
+    ), pytest.raises(PantristApiError):
+        await api.get_pantry_list(LIST_ID)
+
+
+async def test_get_pantry_list_empty(api: PantristApi) -> None:
+    with patch(
+        "custom_components.pantrist.api._pantry_get_items.asyncio",
+        new=AsyncMock(return_value=[]),
     ):
         assert await api.get_pantry_list(LIST_ID) == {"listId": LIST_ID, "items": []}
 
@@ -405,9 +422,114 @@ async def test_get_shopping_cart(api: PantristApi) -> None:
 async def test_get_shopping_cart_empty(api: PantristApi) -> None:
     with patch(
         "custom_components.pantrist.api._cart_get_items.asyncio",
-        new=AsyncMock(return_value=None),
+        new=AsyncMock(return_value=[]),
     ):
         assert await api.get_shopping_cart(LIST_ID) == []
+
+
+async def test_get_shopping_cart_without_an_answer_is_an_error(
+    api: PantristApi,
+) -> None:
+    with patch(
+        "custom_components.pantrist.api._cart_get_items.asyncio",
+        new=AsyncMock(return_value=None),
+    ), pytest.raises(PantristApiError):
+        await api.get_shopping_cart(LIST_ID)
+
+
+# ---------------------------------------------------------------------------
+# Through the generated client, against HTTP answers: what a refused request
+# turns into. The client used to answer every non-2xx with ``None``, which
+# read as an empty list or as a write that worked.
+# ---------------------------------------------------------------------------
+
+
+def _answering(api: PantristApi, status: int, body: Any = None) -> list[httpx.Request]:
+    """Make every request of ``api`` get ``status``; returns the requests seen."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if body is None:
+            return httpx.Response(status, text="refused" if status >= 400 else "")
+        return httpx.Response(status, json=body)
+
+    api._httpx_client = httpx.AsyncClient(
+        base_url="https://api.test", transport=httpx.MockTransport(handler)
+    )
+    return seen
+
+
+@pytest.mark.parametrize("call", ["get_shopping_list", "get_pantry_list", "get_shopping_cart"])
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(401, PantristAuthError), (403, PantristApiError), (502, PantristApiError)],
+)
+async def test_a_refused_read_raises(
+    api: PantristApi, call: str, status: int, error: type[Exception]
+) -> None:
+    _answering(api, status)
+
+    with pytest.raises(error) as raised:
+        await getattr(api, call)(LIST_ID)
+
+    assert type(raised.value) is error
+
+
+async def test_an_empty_list_is_still_an_empty_list(api: PantristApi) -> None:
+    _answering(api, 200, [])
+
+    assert await api.get_pantry_list(LIST_ID) == {"listId": LIST_ID, "items": []}
+    assert await api.get_shopping_cart(LIST_ID) == []
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(401, PantristAuthError), (403, PantristApiError), (500, PantristApiError)],
+)
+async def test_a_refused_write_raises(
+    api: PantristApi, status: int, error: type[Exception]
+) -> None:
+    _answering(api, status)
+
+    for write in (
+        api.add_to_shopping_list_by_name(LIST_ID, "Milk"),
+        api.add_to_shopping_list_by_barcode(LIST_ID, "4000000000000"),
+        api.add_to_pantry_by_name(LIST_ID, "Milk"),
+        api.check_shopping_list_item(LIST_ID, "i1"),
+        api.delete_shopping_list_item(LIST_ID, "i1"),
+        api.delete_pantry_item(LIST_ID, "p1"),
+        api.change_pantry_item_amount(LIST_ID, "p1", change=-1),
+    ):
+        with pytest.raises(error) as raised:
+            await write
+        assert type(raised.value) is error
+
+
+async def test_a_conflict_on_delete_raises(api: PantristApi) -> None:
+    """409 is documented for the delete endpoints, so the client does not raise."""
+    _answering(api, 409, {"message": "locked"})
+
+    with pytest.raises(PantristApiError):
+        await api.delete_pantry_item(LIST_ID, "p1")
+    with pytest.raises(PantristApiError):
+        await api.delete_shopping_list_item(LIST_ID, "i1")
+
+
+async def test_a_delete_that_worked_does_not_raise(api: PantristApi) -> None:
+    seen = _answering(api, 204)
+
+    await api.delete_pantry_item(LIST_ID, "p1")
+    await api.delete_shopping_list_item(LIST_ID, "i1")
+
+    assert [request.method for request in seen] == ["DELETE", "DELETE"]
+
+
+async def test_a_success_under_another_code_is_no_error(api: PantristApi) -> None:
+    """The check endpoint documents 200; a 204 for it worked all the same."""
+    _answering(api, 204)
+
+    await api.check_shopping_list_item(LIST_ID, "i1")
 
 
 async def test_lookup_barcode(api: PantristApi) -> None:

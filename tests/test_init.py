@@ -44,13 +44,13 @@ async def test_setup_aborts_when_account_has_no_lists(
     config_entry: MockConfigEntry,
     mock_api: MagicMock,
 ) -> None:
-    """The user removed every list in Pantrist after setup — surface a clean failure."""
+    """No list (yet): Home Assistant retries rather than leaving the entry failed."""
     mock_api.get_lists = AsyncMock(return_value=[])
 
     config_entry.add_to_hass(hass)
     assert not await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
 
 
 @pytest.mark.usefixtures("mock_oauth_session", "mock_socketio")
@@ -82,14 +82,14 @@ async def test_setup_fails_when_legacy_list_id_not_in_account(
     config_entry: MockConfigEntry,
     mock_api: MagicMock,
 ) -> None:
-    """The legacy list_id no longer exists on the Pantrist account → setup error."""
+    """The entry's list is not in the account right now → setup is retried."""
     mock_api.get_lists = AsyncMock(
         return_value=[{"id": "deadbeef-dead-beef-dead-beefdeadbeef", "name": "Other"}]
     )
     config_entry.add_to_hass(hass)
     assert not await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
 
 
 @pytest.mark.usefixtures("mock_oauth_session", "mock_socketio")
@@ -98,12 +98,26 @@ async def test_setup_fails_when_list_enumeration_errors(
     config_entry: MockConfigEntry,
     mock_api: MagicMock,
 ) -> None:
-    """A generic API error during list enumeration surfaces as a setup error."""
+    """An outage at startup is retried, and the HTTP client is not left open.
+
+    ``return False`` left the entry failed until somebody reloaded it, although
+    the stored token was fine and the API was only down for a moment.
+    """
     mock_api.get_lists = AsyncMock(side_effect=PantristApiError("503"))
     config_entry.add_to_hass(hass)
     assert not await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    mock_api.async_close.assert_awaited()
+
+    # The API is back: the retry Home Assistant schedules loads the entry.
+    mock_api.get_lists = AsyncMock(return_value=[{"id": LIST_ID, "name": LIST_NAME}])
+    await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.LOADED
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.async_block_till_done()
 
 
 @pytest.mark.usefixtures("mock_oauth_session", "mock_socketio")

@@ -119,19 +119,6 @@ class PantristCoordinator(DataUpdateCoordinator[PantristData]):
             emergency_supply=await self._async_fetch_emergency_supply(),
         )
 
-        # Notify the ``number`` platform when the pantry inventory shifts so
-        # it can spawn / retire per-item entities.
-        if self._pantry_item_ids(new_data) != self._pantry_item_ids(self.data):
-            from .list_manager import signal_pantry_items_changed  # noqa: PLC0415
-
-            entry = self.config_entry
-            if entry is not None:
-                async_dispatcher_send(
-                    self.hass,
-                    signal_pantry_items_changed(entry.entry_id),
-                    self._list_id,
-                )
-
         return new_data
 
     async def _async_fetch_units(self) -> dict[str, dict[str, Any]]:
@@ -182,15 +169,6 @@ class PantristCoordinator(DataUpdateCoordinator[PantristData]):
             )
             return self.data.emergency_supply if self.data else {}
 
-    @staticmethod
-    def _pantry_item_ids(data: PantristData | None) -> frozenset[str]:
-        if data is None:
-            return frozenset()
-        return frozenset(
-            str(item["uuid"])
-            for item in (data.pantry or {}).get("items", [])
-            if item.get("uuid")
-        )
 
     # ------------------------------------------------------------------
     # Socket.IO
@@ -299,12 +277,14 @@ class PantristCoordinator(DataUpdateCoordinator[PantristData]):
     async def _sio_connect_and_wait(self) -> None:
         token = await self._api.async_access_token()
 
-        # Forward python-socketio / engineio logs into our own HA logger so
-        # connection-failure root causes (e.g. the server-side "Unauthorized"
-        # reason on a rejected handshake) surface in the HA logs instead of
-        # bubbling up as the opaque "One or more namespaces failed to connect"
-        # ConnectionError. Cost: a handful of DEBUG/INFO lines per reconnect,
-        # which the user can silence via HA's logger config if they want.
+        # python-socketio logs into our own HA logger, so the reason of a
+        # rejected handshake ("Connection to namespace … was rejected") shows
+        # up in the HA log. It names events and namespaces, never their data.
+        #
+        # Engine.IO must NOT get a logger: it logs every outgoing packet with
+        # its data at info level, and the first one is the Socket.IO connect
+        # packet holding ``auth={"token": …}``. A log shared for support
+        # would hand out a working access token.
         #
         # ``reconnection=False`` is load-bearing: the Pantrist API's OAuth
         # access_token is a Firebase custom token with a hard 1h expiry, and
@@ -315,7 +295,7 @@ class PantristCoordinator(DataUpdateCoordinator[PantristData]):
         # ``async_access_token()`` so the handshake uses a fresh token.
         sio = socketio.AsyncClient(
             logger=_LOGGER,
-            engineio_logger=_LOGGER,
+            engineio_logger=False,
             reconnection=False,
         )
         self._sio = sio

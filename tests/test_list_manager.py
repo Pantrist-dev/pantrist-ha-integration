@@ -167,7 +167,7 @@ async def test_reconcile_removes_device_for_vanished_list(
         config_entry_id=manager_entry.entry_id,
         identifiers={(DOMAIN, second_id)},
     )
-    assert registry.async_get_device(identifiers={(DOMAIN, second_id)}) is not None
+    assert registry.async_get_device_by_identifier((DOMAIN, second_id), manager_entry.entry_id) is not None
 
     # Second poll: second list is gone.
     mock_api.get_lists = AsyncMock(
@@ -176,7 +176,7 @@ async def test_reconcile_removes_device_for_vanished_list(
     await manager.async_reconcile()
 
     assert set(manager) == {LIST_ID}
-    assert registry.async_get_device(identifiers={(DOMAIN, second_id)}) is None
+    assert registry.async_get_device_by_identifier((DOMAIN, second_id), manager_entry.entry_id) is None
     await manager.async_shutdown()
 
 
@@ -213,7 +213,7 @@ async def test_reconcile_keeps_everything_when_the_inventory_comes_back_empty(
     await manager.async_reconcile()
 
     assert set(manager) == {LIST_ID, second_id}
-    assert registry.async_get_device(identifiers={(DOMAIN, second_id)}) is not None
+    assert registry.async_get_device_by_identifier((DOMAIN, second_id), manager_entry.entry_id) is not None
 
     # And it recovers on its own once the inventory reads properly again.
     mock_api.get_lists = AsyncMock(
@@ -221,7 +221,7 @@ async def test_reconcile_keeps_everything_when_the_inventory_comes_back_empty(
     )
     await manager.async_reconcile()
     assert set(manager) == {LIST_ID}
-    assert registry.async_get_device(identifiers={(DOMAIN, second_id)}) is None
+    assert registry.async_get_device_by_identifier((DOMAIN, second_id), manager_entry.entry_id) is None
     await manager.async_shutdown()
 
 
@@ -341,7 +341,7 @@ async def test_socket_delete_removes_list_and_device(
         config_entry_id=manager_entry.entry_id,
         identifiers={(DOMAIN, second_id)},
     )
-    assert registry.async_get_device(identifiers={(DOMAIN, second_id)}) is not None
+    assert registry.async_get_device_by_identifier((DOMAIN, second_id), manager_entry.entry_id) is not None
 
     async_dispatcher_send(
         hass, signal_list_deleted(manager_entry.entry_id), second_id
@@ -349,7 +349,7 @@ async def test_socket_delete_removes_list_and_device(
     await hass.async_block_till_done()
 
     assert second_id not in manager
-    assert registry.async_get_device(identifiers={(DOMAIN, second_id)}) is None
+    assert registry.async_get_device_by_identifier((DOMAIN, second_id), manager_entry.entry_id) is None
     await manager.async_shutdown()
 
 
@@ -403,7 +403,7 @@ async def test_socket_rename_updates_name_and_device(
     await hass.async_block_till_done()
 
     assert manager[LIST_ID].list_name == "Renamed"
-    refreshed = registry.async_get_device(identifiers={(DOMAIN, LIST_ID)})
+    refreshed = registry.async_get_device_by_identifier((DOMAIN, LIST_ID), manager_entry.entry_id)
     assert refreshed is not None
     assert refreshed.name == "Renamed"
     await manager.async_shutdown()
