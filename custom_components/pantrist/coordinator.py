@@ -218,7 +218,7 @@ class PantristCoordinator(DataUpdateCoordinator[PantristData]):
                     self._list_name or self._list_id,
                     err,
                 )
-                self._async_start_reauth()
+                self.async_start_reauth()
                 return
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("Socket.IO loop error")
@@ -268,8 +268,13 @@ class PantristCoordinator(DataUpdateCoordinator[PantristData]):
             self.hass, DOMAIN, self._disconnect_issue_id()
         )
 
-    def _async_start_reauth(self) -> None:
-        """Start the reauth flow (a no-op while one is already running)."""
+    def async_start_reauth(self) -> None:
+        """Start the reauth flow (a no-op while one is already running).
+
+        Home Assistant starts it by itself only for ``ConfigEntryAuthFailed``
+        raised during setup or a coordinator refresh. A 401 on a write from a
+        service or an entity has to ask for it here.
+        """
         entry = self.config_entry
         if entry is not None:
             entry.async_start_reauth(self.hass)

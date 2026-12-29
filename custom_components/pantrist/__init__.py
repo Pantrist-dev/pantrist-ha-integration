@@ -337,6 +337,7 @@ def _register_services(hass: HomeAssistant) -> None:
         try:
             await fn(coordinator.list_id, **field_overrides)
         except PantristAuthError as err:
+            coordinator.async_start_reauth()
             raise ConfigEntryAuthFailed("Pantrist auth failed") from err
         except PantristApiError as err:
             # Bronze (action-exceptions): never leak the integration-internal

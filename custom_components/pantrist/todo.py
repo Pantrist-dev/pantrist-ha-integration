@@ -117,6 +117,7 @@ class PantristShoppingTodoEntity(PantristEntity, TodoListEntity):
                 self.coordinator.list_id, item.summary
             )
         except PantristAuthError as err:
+            self.coordinator.async_start_reauth()
             raise ConfigEntryAuthFailed("Pantrist auth failed") from err
         except PantristApiError as err:
             raise HomeAssistantError(
@@ -141,6 +142,7 @@ class PantristShoppingTodoEntity(PantristEntity, TodoListEntity):
                 self.coordinator.list_id, item.uid
             )
         except PantristAuthError as err:
+            self.coordinator.async_start_reauth()
             raise ConfigEntryAuthFailed("Pantrist auth failed") from err
         except PantristApiError as err:
             raise HomeAssistantError(
@@ -157,6 +159,7 @@ class PantristShoppingTodoEntity(PantristEntity, TodoListEntity):
                     self.coordinator.list_id, uid
                 )
             except PantristAuthError as err:
+                self.coordinator.async_start_reauth()
                 raise ConfigEntryAuthFailed("Pantrist auth failed") from err
             except PantristApiError as err:
                 raise HomeAssistantError(

@@ -105,8 +105,10 @@ async def test_set_value_translates_auth_error(hass: HomeAssistant) -> None:
     coord.api.change_pantry_item_amount = AsyncMock(
         side_effect=PantristAuthError("401")
     )
+    coord.config_entry = MagicMock()
     with pytest.raises(ConfigEntryAuthFailed):
         await entity.async_set_native_value(4)
+    coord.config_entry.async_start_reauth.assert_called_once_with(hass)
 
 
 async def test_set_value_translates_api_error(hass: HomeAssistant) -> None:

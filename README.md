@@ -89,9 +89,9 @@ automatically when the connection is restored.
 
 ## Known limitations
 
-- **Account scope is fixed at OAuth time.** Switching to a different Pantrist account
-  requires deleting the entry and re-adding it. The "Reconfigure" button only
-  refreshes tokens for the *same* account.
+- **The list of an entry is fixed.** Switching an entry to another list or another
+  Pantrist account requires deleting it and adding the integration again. The
+  "Reconfigure" button only refreshes the tokens for the *same* list.
 - **One list per entry.** A sign-in connects the list picked on the consent page.
   Lists created in the Pantrist app later are not added on their own: add the
   integration again and pick the new list.
@@ -426,9 +426,9 @@ once more for it.
 ## Reconfiguration
 
 **Settings → Devices & Services → Pantrist → ⋮ → Reconfigure** lets you re-run
-the OAuth flow against the same account without removing the existing entry
-(and without losing the automations wired to its entities). Picking a list that
-belongs to a different Pantrist account aborts with `wrong_account` — use
+the OAuth flow for the same list without removing the existing entry
+(and without losing the automations wired to its entities). Picking any other
+list, of this or of another Pantrist account, aborts with `wrong_account` — use
 *Delete* + *Add Integration* in that case.
 
 ## Reauthentication

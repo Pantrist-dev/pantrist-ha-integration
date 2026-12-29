@@ -212,6 +212,7 @@ class PantristPantryAmountNumber(PantristEntity, NumberEntity):
                 unit_id=item.get("unitId"),
             )
         except PantristAuthError as err:
+            self.coordinator.async_start_reauth()
             raise ConfigEntryAuthFailed("Pantrist auth failed") from err
         except PantristApiError as err:
             raise HomeAssistantError(

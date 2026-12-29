@@ -406,7 +406,11 @@ async def test_service_unknown_list_id_raises(
 async def test_service_auth_error_translates_to_reauth(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_api: MagicMock
 ) -> None:
-    """A PantristAuthError surfaces as ConfigEntryAuthFailed."""
+    """A 401 on a write fails the call and asks to sign in again.
+
+    Raising ConfigEntryAuthFailed from a service starts nothing by itself:
+    Home Assistant only acts on it during setup and coordinator refreshes.
+    """
     mock_api.add_to_shopping_list_by_name = AsyncMock(
         side_effect=PantristAuthError("401")
     )
@@ -415,6 +419,10 @@ async def test_service_auth_error_translates_to_reauth(
         await hass.services.async_call(
             DOMAIN, SERVICE_ADD_TO_SHOPPING_LIST, {"name": "X"}, blocking=True
         )
+    await hass.async_block_till_done()
+
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in flows] == ["reauth"]
 
 
 async def test_service_api_error_translates_to_home_assistant_error(
