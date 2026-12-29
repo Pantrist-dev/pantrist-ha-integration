@@ -56,7 +56,11 @@ rules:
   # ----- GOLD / PLATINUM (partially in place) -----
   diagnostics: done
   reconfiguration-flow: done
-  dynamic-devices: done
+  dynamic-devices:
+    status: exempt
+    comment: >
+      One config entry is one Pantrist list, picked while signing in, and
+      one device. Another list is another entry.
   stale-devices: done
   entity-category: done
   exception-translations: done

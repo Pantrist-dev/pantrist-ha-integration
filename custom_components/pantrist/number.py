@@ -7,11 +7,12 @@ app lets them. The new value is sent to Pantrist via
 coordinator's Socket.IO subscription reflects the change back on the
 next ``data:updated`` event.
 
-The set of entities is *dynamic*: each list's coordinator publishes
-``signal_pantry_items_changed`` whenever the pantry contents shift, and
-this platform reconciles its entities against the new item set —
-spawning fresh entities for items that have been added and dropping the
-HA registry entries for items that have been removed.
+The set of entities is *dynamic*: the platform listens to each list's
+coordinator and reconciles its entities against the item set after every
+update — spawning fresh entities for items that have been added and
+dropping the HA registry entries for items that have been removed. A
+coordinator listener runs once the new data is stored; a signal sent from
+inside the update would still read the previous snapshot.
 """
 
 from __future__ import annotations
@@ -31,11 +32,7 @@ from .api import PantristApiError, PantristAuthError
 from .const import DOMAIN
 from .coordinator import PantristCoordinator
 from .entity import PantristEntity
-from .list_manager import (
-    PantristListManager,
-    signal_new_list,
-    signal_pantry_items_changed,
-)
+from .list_manager import PantristListManager, signal_new_list
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +51,10 @@ async def async_setup_entry(
     @callback
     def _add_for_list(coordinator: PantristCoordinator) -> None:
         """Materialise any pantry items in ``coordinator`` not yet known."""
+        if not coordinator.last_update_success or coordinator.data is None:
+            # A failed refresh says nothing about the pantry. Entities are
+            # only removed on the evidence of a refresh that worked.
+            return
         seen = known.setdefault(coordinator.list_id, set())
         items = (coordinator.data.pantry or {}).get("items", [])
         new_entities: list[NumberEntity] = []
@@ -85,30 +86,38 @@ async def async_setup_entry(
         if new_entities:
             async_add_entities(new_entities)
 
+    watched: set[str] = set()
+
+    @callback
+    def _watch(coordinator: PantristCoordinator) -> None:
+        """Reconcile now and after every update of ``coordinator``."""
+        _add_for_list(coordinator)
+        if coordinator.list_id in watched:
+            return
+        watched.add(coordinator.list_id)
+
+        @callback
+        def _on_update() -> None:
+            # A list that is gone keeps its coordinator object alive here;
+            # only the one the manager still holds is reconciled.
+            if manager.coordinators.get(coordinator.list_id) is coordinator:
+                _add_for_list(coordinator)
+
+        entry.async_on_unload(coordinator.async_add_listener(_on_update))
+
     # Initial sweep across every list.
     for coordinator in manager.values():
-        _add_for_list(coordinator)
+        _watch(coordinator)
 
     @callback
     def _on_new_list(list_id: str) -> None:
-        _add_for_list(manager[list_id])
-
-    @callback
-    def _on_items_changed(list_id: str) -> None:
-        coord = manager.coordinators.get(list_id)
-        if coord is not None:
-            _add_for_list(coord)
+        # A list that came back gets a new coordinator: watch that one too.
+        watched.discard(list_id)
+        _watch(manager[list_id])
 
     entry.async_on_unload(
         async_dispatcher_connect(
             hass, signal_new_list(entry.entry_id), _on_new_list
-        )
-    )
-    entry.async_on_unload(
-        async_dispatcher_connect(
-            hass,
-            signal_pantry_items_changed(entry.entry_id),
-            _on_items_changed,
         )
     )
 
@@ -137,6 +146,9 @@ class PantristPantryAmountNumber(PantristEntity, NumberEntity):
         # entities are pantry stock vs. shopping list entries. Falls back
         # to a UUID stub if the API hands us a half-baked payload.
         item_name = item.get("name") or f"Item {self._item_uuid[:8]}…"
+        # Kept for error messages: ``_attr_name`` is never set here (the name
+        # comes from the translation), and reading it raised AttributeError.
+        self._item_name = str(item_name)
         self._attr_translation_placeholders = {"item": str(item_name)}
         self._attr_unique_id = _amount_unique_id(
             coordinator.list_id, self._item_uuid
@@ -184,7 +196,7 @@ class PantristPantryAmountNumber(PantristEntity, NumberEntity):
                 translation_domain=DOMAIN,
                 translation_key="number_set_failed",
                 translation_placeholders={
-                    "name": self._attr_name or self._item_uuid,
+                    "name": self._item_name,
                     "error": "item no longer in pantry",
                 },
             )
@@ -206,7 +218,7 @@ class PantristPantryAmountNumber(PantristEntity, NumberEntity):
                 translation_domain=DOMAIN,
                 translation_key="number_set_failed",
                 translation_placeholders={
-                    "name": self._attr_name or self._item_uuid,
+                    "name": self._item_name,
                     "error": str(err),
                 },
             ) from err

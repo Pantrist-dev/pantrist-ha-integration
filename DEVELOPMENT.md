@@ -87,7 +87,7 @@ Inside `custom_components/pantrist/`:
 | `config_flow.py` | OAuth flow + reauth + reconfigure; runs `test-before-configure` against `/list` and stores the chosen `list_id` |
 | `api.py` | Async wrapper over the generated OpenAPI client; translates 401 → `PantristAuthError`, other HTTP/network failures → `PantristApiError` |
 | `coordinator.py` | One `DataUpdateCoordinator` *per list*. No periodic polling — Socket.IO `data:updated` events drive every refresh; on reconnect the coordinator triggers a single `async_request_refresh()` to catch up. Exponential backoff on disconnect. |
-| `list_manager.py` | Owns the per-list coordinators, schedules a 5-min reconcile against `GET /list`, dispatches `signal_new_list` for additions and removes HA devices for deletions (Gold: dynamic-devices + stale-devices) |
+| `list_manager.py` | Owns the per-list coordinators, schedules an hourly reconcile against `GET /list` and removes the HA device when the list is gone (Gold: stale-devices). An entry is pinned to the list picked at sign-in (`CONF_LIST_ID`); the code that adds further lists only runs for an entry without one, which the config flow does not create |
 | `entity.py` | `PantristEntity` base — sets `_attr_has_entity_name`, `device_info` (one HA device per Pantrist list) |
 | `sensor.py` | Five sensor classes per list (shopping list, pantry, expiring, cart counts + `next_expiration` timestamp) |
 | `binary_sensor.py` | Three binary sensors per list (low_stock, has_expired_items, shopping_list_has_items) |
@@ -104,14 +104,12 @@ The OAuth flow uses HA's standard `my.home-assistant.io/redirect/oauth`
 trampoline. The Pantrist API's redirect-URI whitelist accepts that host plus
 local HA hostnames (`homeassistant.local`, `*.ui.nabu.casa`, RFC1918 IPs).
 
-### Multi-list mode + dynamic devices
+### One list per entry
 
-Each Pantrist account can hold multiple lists. The integration runs a single
-OAuth flow per account, then creates one HA device *per list* — with five
-sensors, three binary sensors, a calendar entity and a todo entity each.
-Entries created before multi-list support are migrated in-place: the legacy
-`CONF_LIST_ID` in the entry data continues to scope the entry to a single
-list, preserving entity IDs.
+Each Pantrist account can hold multiple lists. One OAuth flow connects one of
+them, the list picked on the consent page (`CONF_LIST_ID`), as one HA device
+with five sensors, three binary sensors, a calendar entity and a todo entity.
+A second list is a second config entry.
 
 `PantristListManager` is the single owner of the per-list coordinator set,
 exposed via `entry.runtime_data`. Lifecycle is mostly socket-driven, with
@@ -121,15 +119,10 @@ polling reserved for the one signal the API doesn't push.
 |---|---|---|
 | List renamed | `coordinator` listens to `list:updated` on its room and dispatches `signal_list_renamed`; manager updates `coordinator.list_name` and `device_registry.async_update_device(..., name=...)` | ~1 s |
 | List deleted | `coordinator` listens to `list:deleted` on its room and dispatches `signal_list_deleted`; manager stops the coordinator and calls `device_registry.async_remove_device(...)`, which cascades to every entity under the device | ~1 s |
-| New list created or shared in | `async_track_time_interval(LIST_RECONCILE_INTERVAL=15 min)` calls `GET /list`; new ids spawn a coordinator and dispatch `signal_new_list`; platforms add their entities | ≤15 min |
+| New list created or shared in | Not picked up: an entry is one list. The user adds the integration again and picks it | n/a |
 
-Why the poll for new-list discovery: today the Pantrist API only emits
-`list:*` events into the per-list room (`emitToList(listId, ...)`), which
-requires you to be subscribed to that room. There's no `list:created` event
-and no account-level room a client can auto-join to learn about new lists.
-If the backend later adds a `user:{uid}` room with a `list:added` event, the
-manager's poll can be removed entirely — the dispatcher-signal seam is
-already in place.
+The hourly `GET /list` is only a safety net for a `list:deleted` event missed
+while the socket was down.
 
 The seven action services accept an optional `list_id` field that routes the
 call to a specific coordinator. Single-list users can omit it; the integration

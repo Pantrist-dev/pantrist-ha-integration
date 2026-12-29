@@ -13,8 +13,11 @@ produces — both are fixed by the post-process step in
 `scripts/generate_client.py`. With that patch applied at generation time,
 typed parsing here is safe.
 
-Auth-failure (401) raises PantristAuthError so the coordinator can trigger
-reauth via HA's standard `ConfigEntryAuthFailed` flow.
+The generated client is built with ``raise_on_unexpected_status`` on, so a
+status the endpoint does not document raises instead of coming back as
+``None``. ``_call`` turns that into PantristAuthError (401, the coordinator
+then starts reauth via HA's ``ConfigEntryAuthFailed``) or PantristApiError.
+A refused request must never read as an empty list or a write that worked.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from homeassistant.helpers.config_entry_oauth2_flow import OAuth2Session
 from homeassistant.util.ssl import client_context
 
 from .const import API_BASE
-from .pantrist_client import AuthenticatedClient
+from .pantrist_client import AuthenticatedClient, errors
 from .pantrist_client.api.barcode import barcode_controller_find_one
 from .pantrist_client.api.list_ import list_controller_get_list
 from .pantrist_client.api.list_analysis import (
@@ -196,7 +199,9 @@ class PantristApi:
         # ourselves. Concurrent calls (e.g. the coordinator's gather) share the
         # same refreshed token, so this write is idempotent and race-free.
         httpx_client.headers["Authorization"] = f"Bearer {token}"
-        client = AuthenticatedClient(base_url=API_BASE, token=token)
+        client = AuthenticatedClient(
+            base_url=API_BASE, token=token, raise_on_unexpected_status=True
+        )
         client.set_async_httpx_client(httpx_client)
         return client
 
@@ -219,10 +224,27 @@ class PantristApi:
             ]
         return value
 
+    @staticmethod
+    def _status_error(status: int, body: bytes | str) -> PantristApiError:
+        """The error for a status the API answered a request with."""
+        if status == 401:
+            return PantristAuthError("401 from Pantrist API")
+        text = body.decode(errors="ignore") if isinstance(body, bytes) else body
+        return PantristApiError(f"{status}: {text[:200]}")
+
     async def _call(self, coro: Any) -> Any:
-        """Await a generated endpoint coroutine, translating errors."""
+        """Await a generated endpoint coroutine, translating errors.
+
+        The client raises ``UnexpectedStatus`` for every status an endpoint
+        does not document. A 2xx among them is a success the OpenAPI document
+        lists under another code: it comes back as ``None``, not as an error.
+        """
         try:
             return await coro
+        except errors.UnexpectedStatus as exc:
+            if 200 <= exc.status_code < 300:
+                return None
+            raise self._status_error(exc.status_code, exc.content) from exc
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 401:
                 raise PantristAuthError("401 from Pantrist API") from exc
@@ -232,6 +254,25 @@ class PantristApi:
         except httpx.RequestError as exc:
             raise PantristApiError(str(exc)) from exc
 
+    async def _call_void(self, coro: Any) -> None:
+        """Await an endpoint without a body (``asyncio_detailed``).
+
+        These answer with the whole response. A status they document but
+        that is no success, like the 409 of the delete endpoints, does not
+        raise in the client, so it is checked here.
+        """
+        response = await self._call(coro)
+        status = int(getattr(response, "status_code", 200))
+        if not 200 <= status < 300:
+            raise self._status_error(status, getattr(response, "content", b""))
+
+    @staticmethod
+    def _answered(result: Any, what: str) -> Any:
+        """``result``, or an error when the endpoint answered without a body."""
+        if result is None:
+            raise PantristApiError(f"The {what} endpoint did not answer")
+        return result
+
     # ------------------------------------------------------------------
     # Lists (account-wide)
     # ------------------------------------------------------------------
@@ -239,11 +280,9 @@ class PantristApi:
     async def get_lists(self) -> list[dict[str, Any]]:
         """Return all pantry blocks (lists) the user has access to.
 
-        ``None`` is an error, not an empty account. The generated client runs
-        with ``raise_on_unexpected_status`` off, so it answers any non-2xx by
-        returning ``None`` rather than raising; a genuinely empty account
-        comes back as an empty list. Reading ``None`` as "no lists" let a 401
-        or a 502 look like the user having deleted everything, and the
+        ``None`` is an error, not an empty account: a genuinely empty account
+        comes back as an empty list. Reading ``None`` as "no lists" once let a
+        401 or a 502 look like the user having deleted everything, and the
         reconcile loop then removed every device and its entities.
         """
         client = await self._client()
@@ -303,6 +342,7 @@ class PantristApi:
         items = await self._call(
             _shopping_get_items.asyncio(client=client, list_id=list_id)
         )
+        items = self._answered(items, "shopping list")
         return {"listId": list_id, "items": self._wrap(items) or []}
 
     async def add_to_shopping_list_by_name(
@@ -330,7 +370,7 @@ class PantristApi:
     async def check_shopping_list_item(self, list_id: str, item_id: str) -> None:
         client = await self._client()
         # Void endpoints only expose `asyncio_detailed` from the generator.
-        await self._call(
+        await self._call_void(
             shopping_list_items_controller_check_item.asyncio_detailed(
                 client=client, list_id=list_id, item_id=item_id
             )
@@ -338,7 +378,7 @@ class PantristApi:
 
     async def delete_shopping_list_item(self, list_id: str, item_id: str) -> None:
         client = await self._client()
-        await self._call(
+        await self._call_void(
             shopping_list_items_controller_delete_item.asyncio_detailed(
                 client=client, list_id=list_id, item_id=item_id
             )
@@ -354,6 +394,7 @@ class PantristApi:
         items = await self._call(
             _pantry_get_items.asyncio(client=client, list_id=list_id)
         )
+        items = self._answered(items, "pantry")
         return {"listId": list_id, "items": self._wrap(items) or []}
 
     async def add_to_pantry_by_name(
@@ -375,7 +416,7 @@ class PantristApi:
 
     async def delete_pantry_item(self, list_id: str, item_id: str) -> None:
         client = await self._client()
-        await self._call(
+        await self._call_void(
             pantry_list_items_controller_delete_item.asyncio_detailed(
                 client=client, list_id=list_id, item_id=item_id
             )
@@ -476,6 +517,7 @@ class PantristApi:
     async def get_shopping_cart(self, list_id: str) -> list[dict[str, Any]]:
         client = await self._client()
         items = await self._call(_cart_get_items.asyncio(client=client, list_id=list_id))
+        items = self._answered(items, "shopping cart")
         return self._wrap(items) or []
 
     # ------------------------------------------------------------------

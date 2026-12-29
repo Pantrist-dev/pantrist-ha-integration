@@ -96,15 +96,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: PantristConfigEntry) -> bool:
     """Set up Pantrist from a config entry.
 
-    One config entry corresponds to one Pantrist user account. After OAuth
-    we enumerate every list the account has access to and create a separate
-    PantristCoordinator (and therefore a separate HA Device) for each.
-
-    Backward-compat: entries created before multi-list support have a
-    ``CONF_LIST_ID`` in their data — in that case only that one list is
-    surfaced, preserving existing entity IDs. New entries see every list
-    in the account, and new lists added in the Pantrist app appear in HA
-    automatically within ``LIST_RECONCILE_INTERVAL``.
+    One config entry is one Pantrist list: the one picked on the consent
+    page, stored as ``CONF_LIST_ID``. It gets one PantristCoordinator and
+    one HA device; another list of the account is another entry.
     """
     implementation = (
         await config_entry_oauth2_flow.async_get_config_entry_implementation(
@@ -141,8 +135,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: PantristConfigEntry) -> 
     try:
         await manager.async_initial_setup()
     except PantristApiError as err:
-        _LOGGER.error("Pantrist setup failed: %s", err)
-        return False
+        # The token is fine (a refused one raises ConfigEntryAuthFailed), so
+        # this is an outage or an account without a list yet. Returning False
+        # would leave the entry failed until somebody reloads it by hand;
+        # ConfigEntryNotReady makes Home Assistant retry with its own backoff.
+        await api.async_close()
+        raise ConfigEntryNotReady(f"Pantrist setup failed: {err}") from err
+    except BaseException:
+        # ConfigEntryAuthFailed and anything unforeseen: the entry does not
+        # load, so nothing would ever close the HTTP client.
+        await api.async_close()
+        raise
 
     entry.runtime_data = manager
     await async_load_unit_labels(hass)
