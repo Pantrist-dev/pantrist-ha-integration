@@ -552,7 +552,7 @@ async def test_sio_list_lifecycle_callbacks_fire_dispatcher_signals(
 async def test_sio_user_room_callbacks_fire_dispatcher_signals(
     hass: HomeAssistant,
 ) -> None:
-    """The ``list:added`` / ``list:removed`` handlers route into the manager."""
+    """``list:removed`` reaches the manager; ``list:added`` is not listened to."""
     from homeassistant.core import callback as hass_callback
     from homeassistant.helpers.dispatcher import async_dispatcher_connect
     from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -568,16 +568,6 @@ async def test_sio_user_room_callbacks_fire_dispatcher_signals(
 
     entry = MockConfigEntry(domain=DOMAIN, unique_id=LIST_ID)
     entry.add_to_hass(hass)
-
-    # Drop in a stub manager so handle_remote_add is observable.
-    handled: list[dict[str, Any]] = []
-
-    class _StubManager:
-        @hass_callback
-        def handle_remote_add(self, payload: dict[str, Any]) -> None:
-            handled.append(payload)
-
-    entry.runtime_data = _StubManager()  # type: ignore[assignment]
 
     coord = PantristCoordinator(hass, entry, api, LIST_ID, LIST_NAME)
 
@@ -624,89 +614,18 @@ async def test_sio_user_room_callbacks_fire_dispatcher_signals(
         hass, signal_list_deleted(entry.entry_id), _capture_removed
     )
 
-    list_added_cb = captured["list:added"][0]
+    # An entry is one list: a list added to the account is not this entry's.
+    assert "list:added" not in captured
     list_removed_cb = captured["list:removed"][0]
+    new_id = "77777777-7777-4777-8777-777777777777"
 
     # Payload with no id → silently dropped.
-    await list_added_cb({})
     await list_removed_cb({})
     await hass.async_block_till_done()
-    assert handled == []
     assert removed == []
-
-    # Real list:added → manager.handle_remote_add called.
-    new_id = "77777777-7777-4777-8777-777777777777"
-    await list_added_cb({"listId": new_id, "data": {"id": new_id, "name": "X"}})
-    await hass.async_block_till_done()
-    assert handled[0]["id"] == new_id
-
-    # Payload variant: data is None → coordinator falls back to listId only.
-    await list_added_cb({"listId": "abc", "data": None})
-    await hass.async_block_till_done()
-    assert handled[-1]["id"] == "abc"
 
     # list:removed dispatches signal_list_deleted with the id.
     await list_removed_cb({"listId": new_id})
     await hass.async_block_till_done()
     unsub_removed()
     assert removed == [new_id]
-
-
-async def test_sio_user_room_callbacks_ignore_missing_runtime_data(
-    hass: HomeAssistant,
-) -> None:
-    """list:added on a coordinator whose entry has no runtime_data is a no-op."""
-    from homeassistant.core import callback as hass_callback
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
-
-    from custom_components.pantrist.const import DOMAIN
-
-    api = MagicMock()
-    api._session = MagicMock()
-    api._session.async_ensure_token_valid = AsyncMock()
-    api._session.token = {"access_token": "tok"}
-    api.async_access_token = AsyncMock(return_value="tok")
-
-    entry = MockConfigEntry(domain=DOMAIN, unique_id=LIST_ID)
-    entry.add_to_hass(hass)
-    # Deliberately leave entry.runtime_data unset.
-
-    coord = PantristCoordinator(hass, entry, api, LIST_ID, LIST_NAME)
-    captured: dict[str, list[Callable[..., Awaitable[None]]]] = {}
-
-    def _event(**_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-        def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
-            captured.setdefault("events", []).append(fn)
-            return fn
-
-        return deco
-
-    def _on(
-        event_name: str, **_kwargs: Any
-    ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-        def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
-            captured.setdefault(event_name, []).append(fn)
-            return fn
-
-        return deco
-
-    fake_sio = MagicMock()
-    fake_sio.connect = AsyncMock()
-    fake_sio.wait = AsyncMock()
-    fake_sio.disconnect = AsyncMock()
-    fake_sio.connected = False
-    fake_sio.event = MagicMock(side_effect=_event)
-    fake_sio.on = MagicMock(side_effect=_on)
-    fake_sio.emit = AsyncMock()
-
-    with patch(
-        "custom_components.pantrist.coordinator.socketio.AsyncClient",
-        return_value=fake_sio,
-    ):
-        await coord._sio_connect_and_wait()
-
-    # Should swallow silently — exercises the ``if manager is None`` guard.
-    await captured["list:added"][0](
-        {"listId": "x", "data": {"id": "x"}}
-    )
-    await hass.async_block_till_done()

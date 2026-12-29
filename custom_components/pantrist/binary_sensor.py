@@ -18,13 +18,12 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import PantristCoordinator
 from .entity import PantristEntity
-from .list_manager import PantristListManager, signal_new_list
+from .list_manager import PantristListManager
 from .stock import is_low_stock
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,7 +36,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Add three binary sensors per Pantrist list (dynamic)."""
+    """Add three binary sensors per Pantrist list."""
     manager: PantristListManager = entry.runtime_data
 
     @callback
@@ -52,16 +51,6 @@ async def async_setup_entry(
     for coordinator in manager.values():
         initial.extend(_build(coordinator))
     async_add_entities(initial)
-
-    @callback
-    def _on_new_list(list_id: str) -> None:
-        async_add_entities(_build(manager[list_id]))
-
-    entry.async_on_unload(
-        async_dispatcher_connect(
-            hass, signal_new_list(entry.entry_id), _on_new_list
-        )
-    )
 
 
 class _PantristBinarySensorBase(PantristEntity, BinarySensorEntity):

@@ -29,3 +29,29 @@ jobs:
 
       - name: Hassfest validation
         uses: home-assistant/actions/hassfest@master
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            custom_components/pantrist/manifest.json
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements-dev.txt
+          # What Home Assistant installs for the integration at runtime.
+          jq -r '.requirements[]' custom_components/pantrist/manifest.json > /tmp/requirements-manifest.txt
+          pip install -r /tmp/requirements-manifest.txt
+
+      - name: Run tests
+        run: pytest

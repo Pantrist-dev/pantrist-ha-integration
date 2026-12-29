@@ -25,14 +25,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import PantristApiError, PantristAuthError
 from .const import DOMAIN
 from .coordinator import PantristCoordinator
 from .entity import PantristEntity
-from .list_manager import PantristListManager, signal_new_list
+from .list_manager import PantristListManager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,7 +43,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Initial entities + dispatcher subscriptions for dynamic items + lists."""
+    """Initial entities, kept in step with the pantry by a coordinator listener."""
     manager: PantristListManager = entry.runtime_data
     known: dict[str, set[str]] = {}  # list_id → {item_uuid}
 
@@ -86,40 +85,17 @@ async def async_setup_entry(
         if new_entities:
             async_add_entities(new_entities)
 
-    watched: set[str] = set()
-
-    @callback
-    def _watch(coordinator: PantristCoordinator) -> None:
-        """Reconcile now and after every update of ``coordinator``."""
+    for coordinator in manager.values():
         _add_for_list(coordinator)
-        if coordinator.list_id in watched:
-            return
-        watched.add(coordinator.list_id)
 
         @callback
-        def _on_update() -> None:
+        def _on_update(coordinator: PantristCoordinator = coordinator) -> None:
             # A list that is gone keeps its coordinator object alive here;
             # only the one the manager still holds is reconciled.
             if manager.coordinators.get(coordinator.list_id) is coordinator:
                 _add_for_list(coordinator)
 
         entry.async_on_unload(coordinator.async_add_listener(_on_update))
-
-    # Initial sweep across every list.
-    for coordinator in manager.values():
-        _watch(coordinator)
-
-    @callback
-    def _on_new_list(list_id: str) -> None:
-        # A list that came back gets a new coordinator: watch that one too.
-        watched.discard(list_id)
-        _watch(manager[list_id])
-
-    entry.async_on_unload(
-        async_dispatcher_connect(
-            hass, signal_new_list(entry.entry_id), _on_new_list
-        )
-    )
 
 
 def _amount_unique_id(list_id: str, item_uuid: str) -> str:
