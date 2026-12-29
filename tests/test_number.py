@@ -13,7 +13,6 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.pantrist.api import PantristApiError, PantristAuthError
 from custom_components.pantrist.const import DOMAIN
 from custom_components.pantrist.coordinator import PantristCoordinator, PantristData
-from custom_components.pantrist.list_manager import signal_new_list
 from custom_components.pantrist.number import PantristPantryAmountNumber
 
 from .conftest import LIST_ID, LIST_NAME
@@ -234,44 +233,4 @@ async def test_platform_keeps_entities_when_a_refresh_fails(
     assert coord.last_update_success is False
     registry = er.async_get(hass)
     expected_uid = f"{LIST_ID}_pantry_amount_{ITEM_UUID}"
-    assert registry.async_get_entity_id("number", DOMAIN, expected_uid) is not None
-
-
-@pytest.mark.usefixtures("mock_oauth_session", "mock_socketio")
-async def test_platform_adds_entity_for_new_list(
-    hass: HomeAssistant,
-    config_entry: MockConfigEntry,
-    mock_api: MagicMock,
-) -> None:
-    """signal_new_list spawns entities for the freshly-added list's items."""
-    from homeassistant.helpers.dispatcher import async_dispatcher_send
-
-    mock_api.get_pantry_list = AsyncMock(
-        return_value={"listId": LIST_ID, "items": []}
-    )
-    config_entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    # Manually inject a fresh coordinator with one pantry item, mimicking a
-    # newly-spawned list, then fire signal_new_list.
-    manager = config_entry.runtime_data
-    second_list_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
-    new_coord = PantristCoordinator(
-        hass, config_entry, mock_api, second_list_id, "Second"
-    )
-    new_coord.data = PantristData(
-        pantry={
-            "items": [{"uuid": ITEM_UUID, "name": "Flour", "amount": 2}]
-        }
-    )
-    manager._coordinators[second_list_id] = new_coord  # type: ignore[attr-defined]
-
-    async_dispatcher_send(
-        hass, signal_new_list(config_entry.entry_id), second_list_id
-    )
-    await hass.async_block_till_done()
-
-    registry = er.async_get(hass)
-    expected_uid = f"{second_list_id}_pantry_amount_{ITEM_UUID}"
     assert registry.async_get_entity_id("number", DOMAIN, expected_uid) is not None

@@ -1,16 +1,18 @@
-"""Per-list coordinator owner with periodic add/remove reconciliation.
+"""Owner of a config entry's coordinator, and of the list's lifecycle.
 
-One ``PantristListManager`` per config entry. Stored on
-``entry.runtime_data`` and exposed as a read-only mapping
-(``manager[list_id]``, ``manager.values()`` …) so platforms iterate it
-the same way they iterated the old dict.
+One ``PantristListManager`` per config entry, stored on
+``entry.runtime_data``. An entry is one Pantrist list: the one picked on the
+consent page, which the config flow stores as ``CONF_LIST_ID``. Another list
+of the account is another entry.
 
-An entry is pinned to the list picked at sign-in (``CONF_LIST_ID``), so the
-mapping holds one coordinator in practice. On top of that the manager
-schedules a periodic API check that stops the coordinator and removes the HA
-device when the list disappears (Gold: stale-devices). The code that adds
-further lists only runs for an entry without a list id, which the config
-flow does not create.
+The manager is a read-only mapping from list id to coordinator
+(``manager[list_id]``, ``manager.values()`` …), which is how the platforms
+and the services reach the coordinator. It holds one coordinator, and none
+once the list is gone.
+
+It also removes the HA device when the list disappears (Gold:
+stale-devices): right away on ``list:deleted`` / ``list:removed`` from the
+socket, and by an hourly check for the case that the event was missed.
 """
 
 from __future__ import annotations
@@ -24,10 +26,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.dispatcher import (
-    async_dispatcher_connect,
-    async_dispatcher_send,
-)
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_time_interval
 
 from .api import PantristApi, PantristApiError, PantristAuthError
@@ -36,17 +35,9 @@ from .coordinator import PantristCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-# Slow safety-net reconcile. With ``list:added`` / ``list:removed`` /
-# ``list:updated`` / ``list:deleted`` all push-driven over the per-user
-# socket room, this is only here to recover from missed events while the
-# socket was disconnected.
+# Slow safety net: rename and deletion arrive over the socket, this only
+# recovers from events missed while it was disconnected.
 LIST_RECONCILE_INTERVAL = timedelta(hours=1)
-
-
-@callback
-def signal_new_list(entry_id: str) -> str:
-    """Dispatcher signal fired when a previously-unseen list shows up."""
-    return f"pantrist_new_list_{entry_id}"
 
 
 @callback
@@ -76,18 +67,15 @@ class PantristListManager:
         self._coordinators: dict[str, PantristCoordinator] = {}
         self._unsub_interval: Any | None = None
         self._unsub_signals: list[Any] = []
-        # An entry is one list: the one picked on the consent page, which the
-        # config flow stores as ``CONF_LIST_ID`` (the token carries it too).
-        # The other lists of the account are not this entry's business; a
-        # second list is a second entry. Only an entry without a list id,
-        # which the config flow never creates, follows every list.
-        self._pinned_list_id: str | None = (
+        # The list picked on the consent page. The config flow stores it and
+        # aborts without one; the token response carries it as well.
+        self._list_id: str | None = (
             entry.data.get(CONF_LIST_ID)
             or (entry.data.get("token") or {}).get("list_id")
         )
 
     # ------------------------------------------------------------------
-    # Mapping interface — drop-in for the old dict[str, PantristCoordinator]
+    # Mapping interface: list id → coordinator
     # ------------------------------------------------------------------
 
     def __getitem__(self, key: str) -> PantristCoordinator:
@@ -124,13 +112,16 @@ class PantristListManager:
     # ------------------------------------------------------------------
 
     async def async_initial_setup(self) -> None:
-        """Enumerate lists, build coordinators, start the reconcile loop.
+        """Find the entry's list, build its coordinator, start the check.
 
         Raises:
             ConfigEntryAuthFailed: on 401 — HA will trigger the reauth flow.
-            PantristApiError: on any other API failure during the initial
-                fetch. The caller turns that into a setup-retry.
+            PantristApiError: the lists could not be read, or the entry's
+                list is not among them. The caller turns that into a
+                setup-retry.
         """
+        if not self._list_id:
+            raise PantristApiError("The config entry names no Pantrist list")
         try:
             lists = await self._api.get_lists()
         except PantristAuthError as err:
@@ -138,17 +129,23 @@ class PantristListManager:
                 "Pantrist auth failed listing lists"
             ) from err
 
+        mine = self._mine(lists)
+        if mine is None:
+            raise PantristApiError(
+                f"Pantrist list {self._list_id} is not among the account's lists"
+            )
+        coord = PantristCoordinator(
+            self._hass, self._entry, self._api, self._list_id, _name_of(mine)
+        )
         try:
-            await self._apply(lists, fire_signals=False)
-        except Exception:
-            # Partial setup leaks coordinators / Socket.IO tasks; clean up.
+            await coord.async_config_entry_first_refresh()
+            await coord.async_start_socketio()
+        except BaseException:
+            # A half-built coordinator leaks its Socket.IO task; clean up.
+            await coord.async_stop_socketio()
             await self.async_shutdown()
             raise
-
-        if not self._coordinators:
-            raise PantristApiError(
-                "Pantrist account has no usable lists yet"
-            )
+        self._coordinators[self._list_id] = coord
 
         self._unsub_interval = async_track_time_interval(
             self._hass, self._on_interval, LIST_RECONCILE_INTERVAL
@@ -190,17 +187,17 @@ class PantristListManager:
         await self.async_reconcile()
 
     async def async_reconcile(self) -> None:
-        """Pull the current list inventory and apply add/remove diffs.
+        """Check that the list still exists, and pick up a new name.
 
-        Network errors are *swallowed* here — the coordinator's own poll
+        Network errors are *swallowed* here — the coordinator's own refresh
         surfaces backend availability through entity state; we don't want
-        a transient reconcile failure to bubble up as a config-entry error
-        and tear everything down. A refused sign-in starts the reauth flow.
+        a transient failure to bubble up as a config-entry error and tear
+        everything down. A refused sign-in starts the reauth flow.
         """
         try:
             lists = await self._api.get_lists()
         except PantristAuthError as err:
-            # Nothing else will notice in time: the coordinators only fetch
+            # Nothing else will notice in time: the coordinator only fetches
             # on socket events, and the socket is down for the same reason.
             _LOGGER.warning(
                 "Pantrist refused the sign-in, asking to sign in again: %s", err
@@ -210,70 +207,35 @@ class PantristListManager:
         except PantristApiError as err:
             _LOGGER.debug("Skipping list reconcile: %s", err)
             return
-        await self._apply(lists, fire_signals=True)
 
-    async def _apply(
-        self, lists: list[dict[str, Any]], fire_signals: bool
-    ) -> None:
-        """Materialise ``lists`` against the current coordinator set."""
-        if self._pinned_list_id:
-            lists = [
-                li
-                for li in lists
-                if (li.get("id") or li.get("uuid")) == self._pinned_list_id
-            ]
-
-        seen_ids: set[str] = set()
-        new_ids: list[str] = []
-
-        for list_obj in lists:
-            list_id = list_obj.get("id") or list_obj.get("uuid")
-            if not list_id:
-                continue
-            seen_ids.add(list_id)
-            list_name = list_obj.get("name")
-            if not list_name:
-                settings = list_obj.get("settings") or {}
-                if isinstance(settings, dict):
-                    list_name = settings.get("name")
-
-            if list_id in self._coordinators:
-                self._coordinators[list_id].update_list_name(list_name)
-                continue
-
-            coord = PantristCoordinator(
-                self._hass, self._entry, self._api, list_id, list_name
-            )
-            await coord.async_config_entry_first_refresh()
-            await coord.async_start_socketio()
-            self._coordinators[list_id] = coord
-            new_ids.append(list_id)
-
-        gone = [lid for lid in self._coordinators if lid not in seen_ids]
-        if gone and not seen_ids and self._coordinators:
-            # Every list at once, and none left. Deleting the last list in
-            # the app is possible but rare; an inventory that came back empty
-            # for some other reason is not, and the cost of being wrong is
-            # every device, entity, automation reference and scrap of history
-            # the user had. Leave them and let the next reconcile decide.
+        coord = self._coordinators.get(self._list_id or "")
+        if coord is None:
+            return
+        mine = self._mine(lists)
+        if mine is not None:
+            coord.update_list_name(_name_of(mine))
+            return
+        if not lists:
+            # No list at all. Deleting the last list in the app is possible
+            # but rare; an inventory that came back empty for some other
+            # reason is not, and the cost of being wrong is the device with
+            # its entities, automation references and history. Leave it and
+            # let the next check decide.
             _LOGGER.warning(
-                "Pantrist returned no lists at all while %d were known; "
-                "keeping them rather than removing every device",
-                len(self._coordinators),
+                "Pantrist returned no lists at all; keeping the device of %s",
+                coord.list_id,
             )
-            gone = []
-        for list_id in gone:
-            coord = self._coordinators.pop(list_id)
-            await coord.async_stop_socketio()
-            self._remove_device(list_id)
+            return
+        # The account has lists and this one is not among them: it was
+        # deleted, or the account was removed from it.
+        await self._remove_list(coord.list_id)
 
-        if fire_signals:
-            for list_id in new_ids:
-                async_dispatcher_send(
-                    self._hass,
-                    signal_new_list(self._entry.entry_id),
-                    list_id,
-                )
+    def _mine(self, lists: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The entry's list among the account's lists."""
+        for list_obj in lists:
+            if (list_obj.get("id") or list_obj.get("uuid")) == self._list_id:
+                return list_obj
+        return None
 
     def _device(
         self, registry: dr.DeviceRegistry, list_id: str
@@ -310,49 +272,6 @@ class PantristListManager:
             return
         self._hass.async_create_task(self._remove_list(list_id))
 
-    @callback
-    def handle_remote_add(self, list_obj: dict[str, Any]) -> None:
-        """Coordinator heard ``list:added`` on the per-user socket room.
-
-        Spawns a fresh coordinator + signals every platform's
-        ``async_add_entities`` callback in the same way the reconcile loop
-        would. Idempotent against retried emissions.
-        """
-        list_id = list_obj.get("id") or list_obj.get("uuid")
-        if not list_id:
-            return
-        if self._pinned_list_id and list_id != self._pinned_list_id:
-            # An entry must never silently pick up a second list the user
-            # did not pick for it.
-            return
-        if list_id in self._coordinators:
-            return
-        self._hass.async_create_task(self._spawn_list(list_obj))
-
-    async def _spawn_list(self, list_obj: dict[str, Any]) -> None:
-        list_id = str(list_obj.get("id") or list_obj.get("uuid"))
-        list_name = list_obj.get("name")
-        if not list_name:
-            settings = list_obj.get("settings") or {}
-            if isinstance(settings, dict):
-                list_name = settings.get("name")
-
-        coord = PantristCoordinator(
-            self._hass, self._entry, self._api, list_id, list_name
-        )
-        try:
-            await coord.async_config_entry_first_refresh()
-        except Exception:  # noqa: BLE001
-            _LOGGER.exception("Could not refresh new list %s", list_id)
-            return
-        await coord.async_start_socketio()
-        self._coordinators[list_id] = coord
-        async_dispatcher_send(
-            self._hass,
-            signal_new_list(self._entry.entry_id),
-            list_id,
-        )
-
     async def _remove_list(self, list_id: str) -> None:
         coord = self._coordinators.pop(list_id, None)
         if coord is not None:
@@ -373,3 +292,13 @@ class PantristListManager:
         device = self._device(registry, list_id)
         if device is not None:
             registry.async_update_device(device.id, name=new_name)
+
+
+def _name_of(list_obj: dict[str, Any]) -> str | None:
+    """A list's name; older payloads keep it under ``settings``."""
+    name = list_obj.get("name")
+    if not name:
+        settings = list_obj.get("settings") or {}
+        if isinstance(settings, dict):
+            name = settings.get("name")
+    return str(name) if name else None

@@ -376,30 +376,6 @@ class PantristCoordinator(DataUpdateCoordinator[PantristData]):
                 self._list_id,
             )
 
-        @sio.on("list:added", namespace=SOCKET_NAMESPACE)
-        async def on_list_added(payload: dict[str, Any]) -> None:
-            """Server pushed a new list to the per-user room.
-
-            Each authenticated socket auto-joins ``user:{uid}`` on the
-            server, so we receive ``list:added`` for any list that newly
-            belongs to (or has been shared with) the account regardless
-            of which list room this particular coordinator is in.
-            """
-            list_id = payload.get("listId") or payload.get("id")
-            if not list_id:
-                return
-            data = payload.get("data") or {}
-            list_obj = dict(data) if isinstance(data, dict) else {}
-            list_obj.setdefault("id", list_id)
-
-            entry = self.config_entry
-            if entry is None:
-                return
-            manager = getattr(entry, "runtime_data", None)
-            if manager is None:
-                return
-            manager.handle_remote_add(list_obj)
-
         @sio.on("list:removed", namespace=SOCKET_NAMESPACE)
         async def on_list_removed(payload: dict[str, Any]) -> None:
             """Server pushed a list-revocation to the per-user room."""

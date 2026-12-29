@@ -14,14 +14,13 @@ from typing import Any
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .coordinator import PantristCoordinator
 from .entity import PantristEntity
-from .list_manager import PantristListManager, signal_new_list
+from .list_manager import PantristListManager
 from .units import format_amount
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,21 +33,11 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Add one pantry calendar per Pantrist list (dynamic)."""
+    """Add one pantry calendar per Pantrist list."""
     manager: PantristListManager = entry.runtime_data
 
     async_add_entities(
         PantristPantryCalendar(coordinator) for coordinator in manager.values()
-    )
-
-    @callback
-    def _on_new_list(list_id: str) -> None:
-        async_add_entities([PantristPantryCalendar(manager[list_id])])
-
-    entry.async_on_unload(
-        async_dispatcher_connect(
-            hass, signal_new_list(entry.entry_id), _on_new_list
-        )
     )
 
 
