@@ -19,15 +19,16 @@ its own device with its own sensors / todo entities.
 
 ## Install via HACS
 
+Pantrist is part of the HACS default repositories, so you can find it by searching in HACS.
+
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Pantrist-dev&repository=pantrist-ha-integration&category=integration)
 
 1. Install [HACS](https://hacs.xyz/docs/use/download/) if you don't already have it.
-2. Open HACS → **Integrations** → ⋮ → **Custom repositories**.
-3. Repository URL: `https://github.com/Pantrist-dev/pantrist-ha-integration`
-   Category: **Integration** → **Add**.
-4. Search for **Pantrist** → **Download** → **Restart Home Assistant**.
-5. **Settings → Devices & Services → + Add Integration** → search **Pantrist** → click.
-6. Authorize via the browser, pick a list, click **Allow**. Done.
+2. Open HACS, search for **Pantrist** and click **Download**. The button above takes you
+   straight there.
+3. Restart Home Assistant.
+4. **Settings → Devices & Services → + Add Integration** → search **Pantrist** → click.
+5. Authorize via the browser, pick a list, click **Allow**. Done.
 
 ## Install manually (no HACS)
 
@@ -36,7 +37,7 @@ its own device with its own sensors / todo entities.
 cp -r custom_components/pantrist /config/custom_components/
 ```
 
-Restart Home Assistant, then continue from step 5 above.
+Restart Home Assistant, then continue from step 4 above.
 
 ## What you get
 
@@ -369,7 +370,7 @@ cards:
 
 ## Blueprints (one-click automations)
 
-The integration ships three blueprints. Import them via HA:
+The integration ships four blueprints. Import them via HA:
 
 **Settings → Automations → Blueprints → Import blueprint**
 
@@ -470,4 +471,4 @@ See [`DEVELOPMENT.md`](DEVELOPMENT.md) for local testing instructions.
 
 ## License
 
-MIT. See `LICENSE` (to be added).
+MIT. See [`LICENSE`](LICENSE).
