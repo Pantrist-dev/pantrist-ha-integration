@@ -4,7 +4,7 @@
 
 Please **do not** open a public issue for security bugs.
 
-Email **info@pantrist.app** with:
+Email **info@pantrist.com** with:
 
 - a short description of the issue,
 - steps to reproduce (or a proof of concept),
@@ -31,7 +31,7 @@ Out of scope:
 - Bugs in Home Assistant itself — please report those to
   <https://github.com/home-assistant/core>.
 - Bugs in the Pantrist backend — please report those to
-  <info@pantrist.app> directly; they are not part of this integration.
+  <info@pantrist.com> directly; they are not part of this integration.
 - HACS issues unrelated to this integration — please report to
   <https://github.com/hacs/integration>.
 
