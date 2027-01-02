@@ -234,3 +234,41 @@ async def test_platform_keeps_entities_when_a_refresh_fails(
     registry = er.async_get(hass)
     expected_uid = f"{LIST_ID}_pantry_amount_{ITEM_UUID}"
     assert registry.async_get_entity_id("number", DOMAIN, expected_uid) is not None
+
+
+@pytest.mark.usefixtures("mock_oauth_session", "mock_socketio")
+async def test_platform_drops_entities_of_items_removed_while_not_running(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_api: MagicMock,
+) -> None:
+    """An item used up while Home Assistant was down leaves no entity behind."""
+    config_entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    for unique_id in (
+        f"{LIST_ID}_pantry_amount_{ITEM_UUID}",
+        f"{LIST_ID}_pantry_amount_gone",
+        "other-list_pantry_amount_gone",
+    ):
+        registry.async_get_or_create(
+            "number", DOMAIN, unique_id, config_entry=config_entry
+        )
+    mock_api.get_pantry_list = AsyncMock(
+        return_value={
+            "listId": LIST_ID,
+            "items": [{"uuid": ITEM_UUID, "name": "Rice", "amount": 5}],
+        }
+    )
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    left = {
+        entity.unique_id
+        for entity in er.async_entries_for_config_entry(registry, config_entry.entry_id)
+        if entity.domain == "number"
+    }
+    # Another list's rows are not this coordinator's to judge.
+    assert left == {
+        f"{LIST_ID}_pantry_amount_{ITEM_UUID}",
+        "other-list_pantry_amount_gone",
+    }

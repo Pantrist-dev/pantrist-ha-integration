@@ -68,19 +68,19 @@ async def async_setup_entry(
             seen.add(uuid)
             new_entities.append(PantristPantryAmountNumber(coordinator, item))
 
-        # Items that were here last time but are gone now → drop the
-        # entity-registry rows so the HA UI doesn't keep stale placeholders.
-        gone = seen - seen_now
-        if gone:
-            seen.difference_update(gone)
-            registry = er.async_get(hass)
-            for uuid in gone:
-                unique_id = _amount_unique_id(coordinator.list_id, uuid)
-                entry_obj = registry.async_get_entity_id(
-                    "number", DOMAIN, unique_id
-                )
-                if entry_obj is not None:
-                    registry.async_remove(entry_obj)
+        # Registry rows without an item → drop them so the HA UI doesn't keep
+        # stale placeholders. Read from the registry, not from ``seen``: that
+        # one starts empty, so items removed while HA was down would stay.
+        seen.intersection_update(seen_now)
+        registry = er.async_get(hass)
+        prefix = _amount_unique_id(coordinator.list_id, "")
+        for row in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if (
+                row.domain == "number"
+                and row.unique_id.startswith(prefix)
+                and row.unique_id.removeprefix(prefix) not in seen_now
+            ):
+                registry.async_remove(row.entity_id)
 
         if new_entities:
             async_add_entities(new_entities)
